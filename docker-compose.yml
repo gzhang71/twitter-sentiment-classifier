@@ -1,0 +1,57 @@
+# `docker compose up` boots Postgres, runs the ingester to completion, then starts the
+# worker. Service ordering is enforced by healthchecks + service_completed_successfully,
+# so the worker never races an empty database.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tsc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tsc}
+      POSTGRES_DB: ${POSTGRES_DB:-tsc}
+    ports:
+      - "5433:5432" # 5433 on the host to avoid colliding with a local Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tsc} -d ${POSTGRES_DB:-tsc}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  ingester:
+    build: .
+    command: ["ingest"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tsc}:${POSTGRES_PASSWORD:-tsc}@db:5432/${POSTGRES_DB:-tsc}
+      INGEST_CSV_PATH: /data/twcs.csv
+    volumes:
+      # Read-only bind of the Kaggle dump; the 516MB file never enters the image.
+      - ${TWCS_CSV:-./data/twcs.csv}:/data/twcs.csv:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no" # a batch job: it runs once and exits 0
+
+  worker:
+    build: .
+    command: ["worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tsc}:${POSTGRES_PASSWORD:-tsc}@db:5432/${POSTGRES_DB:-tsc}
+      # Shell env wins over .env, so `LLM_PROVIDER=mock docker compose up` swaps the
+      # provider without editing any file.
+      LLM_PROVIDER: ${LLM_PROVIDER:-grok}
+    depends_on:
+      db:
+        condition: service_healthy
+      ingester:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # `docker compose up --scale worker=3` is safe: SKIP LOCKED keeps claims disjoint.
+    # Each replica gets its own bucket, so the aggregate rate is N * OUTBOUND_RATE_LIMIT.
+
+volumes:
+  pgdata:

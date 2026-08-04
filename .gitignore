@@ -1,0 +1,17 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+.idea/
+.DS_Store
+
+# Data is large and not redistributable; mounted in at runtime.
+data/*.csv
+data/*.json
